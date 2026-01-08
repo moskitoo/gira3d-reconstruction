@@ -759,6 +759,134 @@ def visualize_comparison(reference_gmm: GMMModel, measured_gmm: GMMModel,
     plt.show()
 
 
+def interactive_visualization(reference_gmm: GMMModel, measured_gmm: GMMModel, 
+                             n_viz_samples: int = 10000,
+                             measured_gmm_aligned: Optional[GMMModel] = None,
+                             show_components: bool = True):
+    """
+    Create interactive Open3D visualization of GMMs
+    
+    Args:
+        reference_gmm: Reference GMM model
+        measured_gmm: Measured GMM model
+        n_viz_samples: Number of samples to visualize
+        measured_gmm_aligned: Aligned version of measured GMM (if available)
+        show_components: Whether to show component means as spheres
+    """
+    print("\nPreparing interactive visualization...")
+    
+    # Sample points from GMMs
+    ref_samples = reference_gmm.sample(n_viz_samples)
+    meas_samples = measured_gmm.sample(n_viz_samples)
+    
+    # Use aligned version if available
+    if measured_gmm_aligned is not None:
+        meas_samples_aligned = measured_gmm_aligned.sample(n_viz_samples)
+        meas_gmm_to_show = measured_gmm_aligned
+        print("Showing aligned measured GMM")
+    else:
+        meas_samples_aligned = meas_samples
+        meas_gmm_to_show = measured_gmm
+        print("Showing original measured GMM (not aligned)")
+    
+    # Create point clouds
+    ref_pcd = o3d.geometry.PointCloud()
+    ref_pcd.points = o3d.utility.Vector3dVector(ref_samples[:, :3])
+    ref_pcd.paint_uniform_color([0.0, 0.0, 1.0])  # Blue
+    
+    meas_pcd = o3d.geometry.PointCloud()
+    meas_pcd.points = o3d.utility.Vector3dVector(meas_samples_aligned[:, :3])
+    meas_pcd.paint_uniform_color([1.0, 0.0, 0.0])  # Red
+    
+    # Prepare geometries to visualize
+    geometries = [ref_pcd, meas_pcd]
+    
+    # Add component means as spheres
+    if show_components:
+        ref_means = reference_gmm.get_means()
+        meas_means = meas_gmm_to_show.get_means()
+        
+        # Add reference component spheres (blue)
+        for mean in ref_means:
+            sphere = o3d.geometry.TriangleMesh.create_sphere(radius=0.05)
+            sphere.translate(mean[:3])
+            sphere.paint_uniform_color([0.0, 0.0, 0.8])  # Dark blue
+            geometries.append(sphere)
+        
+        # Add measured component spheres (red)
+        for mean in meas_means:
+            sphere = o3d.geometry.TriangleMesh.create_sphere(radius=0.05)
+            sphere.translate(mean[:3])
+            sphere.paint_uniform_color([0.8, 0.0, 0.0])  # Dark red
+            geometries.append(sphere)
+    
+    # Add coordinate frame
+    coord_frame = o3d.geometry.TriangleMesh.create_coordinate_frame(size=0.5, origin=[0, 0, 0])
+    geometries.append(coord_frame)
+    
+    print("\nInteractive Visualization Controls:")
+    print("  - Mouse left: Rotate")
+    print("  - Mouse wheel: Zoom")
+    print("  - Mouse right: Pan")
+    print("  - Press 'Q' or close window to continue")
+    print("\nColor Legend:")
+    print("  - BLUE: Reference GMM")
+    print("  - RED: Measured GMM")
+    if show_components:
+        print("  - Dark BLUE spheres: Reference component means")
+        print("  - Dark RED spheres: Measured component means")
+    
+    # Visualize
+    o3d.visualization.draw_geometries(
+        geometries,
+        window_name="GMM Comparison - Interactive Viewer",
+        width=1280,
+        height=720,
+        left=50,
+        top=50
+    )
+
+
+def interactive_visualization_stages(reference_gmm: GMMModel, measured_gmm: GMMModel,
+                                     comparator: 'GMMComparator',
+                                     n_viz_samples: int = 10000):
+    """
+    Show multiple stages of visualization: before and after alignment
+    
+    Args:
+        reference_gmm: Reference GMM model
+        measured_gmm: Measured GMM model
+        comparator: GMMComparator object with alignment results
+        n_viz_samples: Number of samples to visualize
+    """
+    print("\n" + "=" * 60)
+    print("INTERACTIVE VISUALIZATION - BEFORE ALIGNMENT")
+    print("=" * 60)
+    
+    # Show before alignment
+    interactive_visualization(
+        reference_gmm, 
+        measured_gmm, 
+        n_viz_samples=n_viz_samples,
+        measured_gmm_aligned=None,
+        show_components=True
+    )
+    
+    # Show after alignment if available
+    if comparator.measured_gmm_aligned is not None:
+        print("\n" + "=" * 60)
+        print("INTERACTIVE VISUALIZATION - AFTER ALIGNMENT")
+        print("=" * 60)
+        
+        interactive_visualization(
+            reference_gmm, 
+            measured_gmm, 
+            n_viz_samples=n_viz_samples,
+            measured_gmm_aligned=comparator.measured_gmm_aligned,
+            show_components=True
+        )
+
+
 def save_results_to_file(results: Dict, output_file: str):
     """Save comparison results to a text file"""
     with open(output_file, 'w') as f:
@@ -870,6 +998,8 @@ Example GMM file format:
 Example usage:
   python gmm_comparison_analysis.py --reference ref_gmm.txt --measured exp_gmm.txt
   python gmm_comparison_analysis.py -r ref.txt -m meas.txt --samples 50000 --output results/
+  python gmm_comparison_analysis.py -r ref.txt -m meas.txt --interactive
+  python gmm_comparison_analysis.py -r ref.txt -m meas.txt --interactive-only
         """
     )
     
@@ -911,7 +1041,19 @@ Example usage:
     parser.add_argument(
         '--no-plot',
         action='store_true',
-        help='Skip generating plots'
+        help='Skip generating matplotlib plots'
+    )
+    
+    parser.add_argument(
+        '--interactive',
+        action='store_true',
+        help='Show interactive Open3D visualization before and after alignment'
+    )
+    
+    parser.add_argument(
+        '--interactive-only',
+        action='store_true',
+        help='Only show interactive visualization (skip analysis and plots)'
     )
     
     parser.add_argument(
@@ -962,12 +1104,25 @@ def main():
     print(f"Alignment: {'Disabled' if args.no_align else 'Enabled'}")
     if not args.no_align:
         print(f"Plane-based initial alignment: {'Disabled' if args.no_plane_align else 'Enabled'}")
+    print(f"Interactive visualization: {'Enabled' if args.interactive or args.interactive_only else 'Disabled'}")
     print("=" * 60)
     
     # Load GMMs
     print("\nLoading GMMs...")
     reference_gmm = parse_gmm_from_file(args.reference)
     measured_gmm = parse_gmm_from_file(args.measured)
+    
+    # If interactive-only mode, just show visualization and exit
+    if args.interactive_only:
+        print("\nInteractive-only mode: Showing visualization without analysis")
+        interactive_visualization(
+            reference_gmm,
+            measured_gmm,
+            n_viz_samples=args.viz_samples,
+            show_components=True
+        )
+        print("\nVisualization complete!")
+        return
     
     # Compare GMMs
     comparator = GMMComparator(
@@ -978,6 +1133,15 @@ def main():
     )
     results = comparator.compare(n_samples=args.samples)
     
+    # Show interactive visualization if requested
+    if args.interactive:
+        interactive_visualization_stages(
+            reference_gmm,
+            measured_gmm,
+            comparator,
+            n_viz_samples=args.viz_samples
+        )
+    
     # Print summary
     print_results_summary(results)
     
@@ -985,10 +1149,17 @@ def main():
     results_file = os.path.join(args.output_dir, f'{args.output_prefix}_results.txt')
     save_results_to_file(results, results_file)
     
-    # Generate visualization
+    # Generate matplotlib visualization
     if not args.no_plot:
         plot_file = os.path.join(args.output_dir, f'{args.output_prefix}_visualization.png')
-        visualize_comparison(reference_gmm, measured_gmm, results, plot_file, args.viz_samples)
+        visualize_comparison(
+            reference_gmm, 
+            measured_gmm, 
+            results, 
+            plot_file, 
+            args.viz_samples,
+            comparator.measured_gmm_aligned
+        )
     
     print("\nAnalysis complete!")
 
