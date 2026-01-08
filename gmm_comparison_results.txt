@@ -1,0 +1,38 @@
+GMM Comparison Results
+============================================================
+
+Model Information:
+  Reference GMM Components: 558
+  Measured GMM Components: 126
+  Number of Samples: 100000
+  Aligned: True
+
+Alignment Metrics:
+  ICP Fitness: 0.5171
+  ICP RMSE: 0.050515
+
+Spatial Metrics:
+  Chamfer Distance: 1.616199
+    Reference → Measured: 2.861586
+    Measured → Reference: 0.370812
+  Hausdorff Distance: 8.476815
+  Mean Position Error: 3.038211
+
+Reconstruction Metrics:
+  F-Score: 0.0030
+  Precision: 0.0020
+  Recall: 0.0060
+  MRE Mean: 0.370812
+  MRE Std: 0.478129
+
+Component Matching:
+  Matched Components: 126
+  Unmatched Reference Components: 432
+  Unmatched Measured Components: 0
+  Mean Component Distance: 1.107018
+  Max Component Distance: 3.193019
+
+Bounding Box:
+  Reference Volume: 709.792531
+  Measured Volume: 53.232774
+  Volume Ratio: 0.0750
