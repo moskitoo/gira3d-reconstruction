@@ -209,7 +209,8 @@ class GMMComparator:
             meas_samples, transform = self._align_point_clouds(
                 ref_samples[:, :3], 
                 meas_samples[:, :3],
-                use_planes=self.use_planes
+                use_planes=self.use_planes,
+                icp_threshold=getattr(self, 'icp_threshold', 0.05)
             )
             
             # Store the alignment transform
@@ -398,7 +399,7 @@ class GMMComparator:
         }
     
     def _align_point_clouds(self, ref_xyz: np.ndarray, meas_xyz: np.ndarray, 
-                           use_planes: bool = True) -> Tuple[np.ndarray, np.ndarray]:
+                           use_planes: bool = True, icp_threshold: float = 0.05) -> Tuple[np.ndarray, np.ndarray]:
         """
         Align measured point cloud to reference using ICP and optionally plane-based initial alignment
         
@@ -406,6 +407,7 @@ class GMMComparator:
             ref_xyz: Reference point cloud (N, 3)
             meas_xyz: Measured point cloud (M, 3)
             use_planes: Use plane-based alignment for better initial guess
+            icp_threshold: ICP distance threshold for fine alignment
             
         Returns:
             Tuple of (aligned_measured_points, transformation_matrix)
@@ -417,37 +419,61 @@ class GMMComparator:
         meas_pcd = o3d.geometry.PointCloud()
         meas_pcd.points = o3d.utility.Vector3dVector(meas_xyz)
         
-        # Initial transformation (identity)
+        # Compute centroids for initial alignment
+        ref_centroid = np.mean(ref_xyz, axis=0)
+        meas_centroid = np.mean(meas_xyz, axis=0)
+        centroid_offset = ref_centroid - meas_centroid
+        
+        print(f"    Centroid offset: [{centroid_offset[0]:.3f}, {centroid_offset[1]:.3f}, {centroid_offset[2]:.3f}]")
+        
+        # Initial transformation with centroid alignment
         initial_transform = np.eye(4)
+        initial_transform[:3, 3] = centroid_offset
         
         # Try plane-based alignment for better initial guess
         if use_planes:
             try:
                 print("    Attempting plane-based initial alignment...")
-                initial_transform = self._plane_based_alignment(ref_pcd, meas_pcd)
+                plane_transform = self._plane_based_alignment(ref_pcd, meas_pcd)
+                # Combine centroid alignment with plane-based alignment
+                initial_transform = plane_transform @ initial_transform
                 print("    Plane-based alignment successful")
             except Exception as e:
                 print(f"    Plane-based alignment failed: {e}")
-                print("    Using identity as initial transform")
+                print("    Using centroid-based initial transform")
+        else:
+            print("    Using centroid-based initial transform")
         
-        # Perform ICP alignment
-        print("    Performing ICP alignment...")
+        # Perform multi-scale ICP alignment
+        print("    Performing multi-scale ICP alignment...")
         
         # Estimate normals for better ICP
         ref_pcd.estimate_normals(search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=0.1, max_nn=30))
         meas_pcd.estimate_normals(search_param=o3d.geometry.KDTreeSearchParamHybrid(radius=0.1, max_nn=30))
         
-        # Set ICP parameters
-        threshold = 0.1  # Distance threshold
+        # Coarse alignment with larger threshold
+        coarse_threshold = max(0.2, icp_threshold * 4)
+        print(f"    Coarse ICP (threshold={coarse_threshold:.3f})...")
+        reg_coarse = o3d.pipelines.registration.registration_icp(
+            meas_pcd, ref_pcd, coarse_threshold, initial_transform,
+            o3d.pipelines.registration.TransformationEstimationPointToPlane(),
+            o3d.pipelines.registration.ICPConvergenceCriteria(max_iteration=100)
+        )
+        print(f"      Fitness: {reg_coarse.fitness:.4f}, RMSE: {reg_coarse.inlier_rmse:.6f}")
         
-        # Perform point-to-plane ICP
+        # Fine alignment with specified threshold
+        print(f"    Fine ICP (threshold={icp_threshold:.3f})...")
         reg_result = o3d.pipelines.registration.registration_icp(
-            meas_pcd, ref_pcd, threshold, initial_transform,
+            meas_pcd, ref_pcd, icp_threshold, reg_coarse.transformation,
             o3d.pipelines.registration.TransformationEstimationPointToPlane(),
             o3d.pipelines.registration.ICPConvergenceCriteria(max_iteration=200)
         )
+        print(f"      Fitness: {reg_result.fitness:.4f}, RMSE: {reg_result.inlier_rmse:.6f}")
         
-        print(f"    ICP fitness: {reg_result.fitness:.4f}, RMSE: {reg_result.inlier_rmse:.6f}")
+        # Print final transformation info
+        final_translation = reg_result.transformation[:3, 3]
+        translation_magnitude = np.linalg.norm(final_translation)
+        print(f"    Final translation: [{final_translation[0]:.3f}, {final_translation[1]:.3f}, {final_translation[2]:.3f}] (magnitude: {translation_magnitude:.3f})")
         
         # Store alignment metrics
         self.results['alignment_fitness'] = reg_result.fitness
@@ -762,7 +788,8 @@ def visualize_comparison(reference_gmm: GMMModel, measured_gmm: GMMModel,
 def interactive_visualization(reference_gmm: GMMModel, measured_gmm: GMMModel, 
                              n_viz_samples: int = 10000,
                              measured_gmm_aligned: Optional[GMMModel] = None,
-                             show_components: bool = True):
+                             show_components: bool = True,
+                             sphere_size: float = 0.05):
     """
     Create interactive Open3D visualization of GMMs
     
@@ -772,6 +799,7 @@ def interactive_visualization(reference_gmm: GMMModel, measured_gmm: GMMModel,
         n_viz_samples: Number of samples to visualize
         measured_gmm_aligned: Aligned version of measured GMM (if available)
         show_components: Whether to show component means as spheres
+        sphere_size: Radius of component mean spheres
     """
     print("\nPreparing interactive visualization...")
     
@@ -808,14 +836,14 @@ def interactive_visualization(reference_gmm: GMMModel, measured_gmm: GMMModel,
         
         # Add reference component spheres (blue)
         for mean in ref_means:
-            sphere = o3d.geometry.TriangleMesh.create_sphere(radius=0.05)
+            sphere = o3d.geometry.TriangleMesh.create_sphere(radius=sphere_size)
             sphere.translate(mean[:3])
             sphere.paint_uniform_color([0.0, 0.0, 0.8])  # Dark blue
             geometries.append(sphere)
         
         # Add measured component spheres (red)
         for mean in meas_means:
-            sphere = o3d.geometry.TriangleMesh.create_sphere(radius=0.05)
+            sphere = o3d.geometry.TriangleMesh.create_sphere(radius=sphere_size)
             sphere.translate(mean[:3])
             sphere.paint_uniform_color([0.8, 0.0, 0.0])  # Dark red
             geometries.append(sphere)
@@ -849,7 +877,8 @@ def interactive_visualization(reference_gmm: GMMModel, measured_gmm: GMMModel,
 
 def interactive_visualization_stages(reference_gmm: GMMModel, measured_gmm: GMMModel,
                                      comparator: 'GMMComparator',
-                                     n_viz_samples: int = 10000):
+                                     n_viz_samples: int = 10000,
+                                     sphere_size: float = 0.05):
     """
     Show multiple stages of visualization: before and after alignment
     
@@ -858,6 +887,7 @@ def interactive_visualization_stages(reference_gmm: GMMModel, measured_gmm: GMMM
         measured_gmm: Measured GMM model
         comparator: GMMComparator object with alignment results
         n_viz_samples: Number of samples to visualize
+        sphere_size: Radius of component mean spheres
     """
     print("\n" + "=" * 60)
     print("INTERACTIVE VISUALIZATION - BEFORE ALIGNMENT")
@@ -869,7 +899,8 @@ def interactive_visualization_stages(reference_gmm: GMMModel, measured_gmm: GMMM
         measured_gmm, 
         n_viz_samples=n_viz_samples,
         measured_gmm_aligned=None,
-        show_components=True
+        show_components=True,
+        sphere_size=sphere_size
     )
     
     # Show after alignment if available
@@ -883,7 +914,8 @@ def interactive_visualization_stages(reference_gmm: GMMModel, measured_gmm: GMMM
             measured_gmm, 
             n_viz_samples=n_viz_samples,
             measured_gmm_aligned=comparator.measured_gmm_aligned,
-            show_components=True
+            show_components=True,
+            sphere_size=sphere_size
         )
 
 
@@ -1075,6 +1107,20 @@ Example usage:
         help='Skip plane-based initial alignment (use only ICP)'
     )
     
+    parser.add_argument(
+        '--icp-threshold',
+        type=float,
+        default=0.05,
+        help='ICP distance threshold for fine alignment (default: 0.05)'
+    )
+    
+    parser.add_argument(
+        '--viz-sphere-size',
+        type=float,
+        default=0.05,
+        help='Radius of component mean spheres in visualization (default: 0.05)'
+    )
+    
     return parser.parse_args()
 
 
@@ -1119,7 +1165,8 @@ def main():
             reference_gmm,
             measured_gmm,
             n_viz_samples=args.viz_samples,
-            show_components=True
+            show_components=True,
+            sphere_size=args.viz_sphere_size
         )
         print("\nVisualization complete!")
         return
@@ -1131,6 +1178,8 @@ def main():
         align=not args.no_align,
         use_planes=not args.no_plane_align
     )
+    # Set ICP threshold on comparator
+    comparator.icp_threshold = args.icp_threshold
     results = comparator.compare(n_samples=args.samples)
     
     # Show interactive visualization if requested
@@ -1139,7 +1188,8 @@ def main():
             reference_gmm,
             measured_gmm,
             comparator,
-            n_viz_samples=args.viz_samples
+            n_viz_samples=args.viz_samples,
+            sphere_size=args.viz_sphere_size
         )
     
     # Print summary
